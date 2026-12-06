@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
@@ -42,7 +43,11 @@ class PacketCaptureService : VpnService() {
     companion object {
         const val ACTION_START = "com.budi.snifferpaket.START"
         const val ACTION_STOP = "com.budi.snifferpaket.STOP"
+        const val ACTION_SET_MITM = "com.budi.snifferpaket.SET_MITM"
         const val EXTRA_ALLOWED_APP = "com.budi.snifferpaket.ALLOWED_APP"
+        const val EXTRA_MITM_ENABLED = "com.budi.snifferpaket.MITM_ENABLED"
+        const val PREFS_NAME = "sniffer_paket"
+        const val PREF_MITM_ENABLED = "mitm_enabled"
         private const val HOST_MAP_MAX_AGE_MS = 600_000L
         private const val TAG = "SnifferPaket"
         private const val NOTIF_ID = 1
@@ -92,6 +97,12 @@ class PacketCaptureService : VpnService() {
     private val hostByFlow = ConcurrentHashMap<String, Pair<String, Long>>()
     private var ipId = 0
 
+    // Saklar MITM HTTPS (default mati). Kalau nyala, koneksi TCP port 443
+    // dirutekan ke proxy MITM lokal, bukan langsung ke server asli.
+    @Volatile
+    private var mitmEnabled = false
+    private var mitmProxy: MitmProxy? = null
+
     // ------------------------------------------------------------------ siklus
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -102,8 +113,15 @@ class PacketCaptureService : VpnService() {
                 return START_NOT_STICKY
             }
             ACTION_START -> {
-                startCapture(intent.getStringExtra(EXTRA_ALLOWED_APP))
+                startCapture(intent.getStringExtra(EXTRA_ALLOWED_APP), intent)
                 return START_STICKY
+            }
+            ACTION_SET_MITM -> {
+                val enabled = intent.getBooleanExtra(EXTRA_MITM_ENABLED, false)
+                setMitmEnabled(enabled)
+                // Kalau VPN tidak jalan, jangan biarkan service hidup sia-sia.
+                if (!running.get()) stopSelf()
+                return START_NOT_STICKY
             }
         }
         return START_NOT_STICKY
@@ -114,8 +132,15 @@ class PacketCaptureService : VpnService() {
         super.onDestroy()
     }
 
-    private fun startCapture(allowedApp: String? = null) {
+    private fun startCapture(allowedApp: String? = null, intent: Intent? = null) {
         if (running.get()) return
+        // Saklar MITM: dari Intent kalau ada, kalau tidak dari preferensi tersimpan.
+        mitmEnabled = if (intent?.hasExtra(EXTRA_MITM_ENABLED) == true) {
+            intent.getBooleanExtra(EXTRA_MITM_ENABLED, false)
+        } else {
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(PREF_MITM_ENABLED, false)
+        }
         createNotificationChannel()
         startForeground(NOTIF_ID, buildNotification())
         val builder = Builder()
@@ -149,13 +174,53 @@ class PacketCaptureService : VpnService() {
         tunOut = FileOutputStream(fd.fileDescriptor)
         running.set(true)
         PacketStore.setCapturing(true)
+        if (mitmEnabled) startMitmProxy()
         thread(name = "tun-reader", isDaemon = true) { readLoop() }
         thread(name = "tun-writer", isDaemon = true) { writeLoop() }
         thread(name = "reaper", isDaemon = true) { reaperLoop() }
     }
 
+    // Nyalakan proxy MITM lokal (hanya kalau saklar MITM nyala).
+    private fun startMitmProxy() {
+        if (mitmProxy != null) return
+        try {
+            val proxy = MitmProxy(applicationContext) { socket -> protect(socket) }
+            proxy.start()
+            mitmProxy = proxy
+        } catch (e: Exception) {
+            Log.e(TAG, "MitmProxy gagal start", e)
+        }
+    }
+
+    private fun stopMitmProxy() {
+        try {
+            mitmProxy?.stop()
+        } catch (e: Exception) {
+            // Abaikan.
+        }
+        mitmProxy = null
+    }
+
+    // Ubah saklar MITM saat service jalan (tanpa restart VPN — routing
+    // diputuskan per koneksi baru di connectAndHandshake).
+    private fun setMitmEnabled(enabled: Boolean) {
+        mitmEnabled = enabled
+        try {
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().putBoolean(PREF_MITM_ENABLED, enabled).apply()
+        } catch (e: Exception) {
+            // Abaikan — saklar tetap berlaku selama service jalan.
+        }
+        if (enabled) {
+            if (running.get()) startMitmProxy()
+        } else {
+            stopMitmProxy()
+        }
+    }
+
     private fun stopCapture() {
         if (!running.getAndSet(false)) return
+        stopMitmProxy()
         try { tunFd?.close() } catch (e: Exception) { /* abaikan */ }
         tunFd = null
         tunIn = null
@@ -423,10 +488,18 @@ class PacketCaptureService : VpnService() {
 
     private fun connectAndHandshake(session: TcpSession) {
         try {
-            val socket = Socket()
-            socket.tcpNoDelay = true
-            protect(socket) // WAJIB: jangan sampai trafik forwarder masuk TUN lagi.
-            socket.connect(InetSocketAddress(session.remoteIp, session.remotePort), 10_000)
+            val socket = if (mitmEnabled && session.remotePort == 443) {
+                // MITM nyala: coba lewat proxy lokal dulu; kalau gagal,
+                // fallback ke sambungan langsung supaya internet tetap jalan.
+                connectViaMitm(session) ?: connectDirect(session)
+            } else {
+                connectDirect(session)
+            }
+            if (socket == null) {
+                sendRstToClient(session)
+                tcpMap.remove(session.localPort)
+                return
+            }
             session.socket = socket
             session.state = TcpState.SYN_RECEIVED
             sendSynAck(session)
@@ -434,6 +507,69 @@ class PacketCaptureService : VpnService() {
             Log.w(TAG, "TCP connect gagal ${session.remoteIp}:${session.remotePort}", e)
             sendRstToClient(session)
             tcpMap.remove(session.localPort)
+        }
+    }
+
+    // Sambungan langsung ke server asli (perilaku lama).
+    private fun connectDirect(session: TcpSession): Socket? {
+        return try {
+            val socket = Socket()
+            socket.tcpNoDelay = true
+            protect(socket) // WAJIB: jangan sampai trafik forwarder masuk TUN lagi.
+            socket.connect(InetSocketAddress(session.remoteIp, session.remotePort), 10_000)
+            socket
+        } catch (e: Exception) {
+            Log.w(TAG, "TCP connect langsung gagal ${session.remoteIp}:${session.remotePort}", e)
+            null
+        }
+    }
+
+    // Sambungan lewat proxy MITM lokal: CONNECT host:443, tunggu balasan 200.
+    // Setelah ini, relay TCP biasa yang mengantar byte TLS antara aplikasi
+    // dan proxy — proxy yang membuka dan mencatat isi HTTPS-nya.
+    // Null kalau gagal (pemanggil fallback ke sambungan langsung).
+    private fun connectViaMitm(session: TcpSession): Socket? {
+        var socket: Socket? = null
+        try {
+            socket = Socket()
+            socket.tcpNoDelay = true
+            protect(socket)
+            socket.connect(InetSocketAddress("127.0.0.1", MitmProxy.PORT), 10_000)
+            val host = hostByFlow["${session.remoteIp}:${session.remotePort}"]?.first
+                ?: session.remoteIp
+            val out = socket.getOutputStream()
+            out.write(
+                "CONNECT $host:443 HTTP/1.1\r\nHost: $host:443\r\n\r\n"
+                    .toByteArray(Charsets.US_ASCII)
+            )
+            out.flush()
+            socket.soTimeout = 10_000
+            val head = readHttpHeaders(socket.getInputStream(), 4096)
+            if (head == null) {
+                Log.w(TAG, "CONNECT MITM: proxy tidak membalas")
+                closeQuietly(socket)
+                return null
+            }
+            val firstLine = String(head, Charsets.ISO_8859_1).split("\r\n").firstOrNull() ?: ""
+            if (!firstLine.contains(" 200 ")) {
+                Log.w(TAG, "CONNECT MITM ditolak: $firstLine")
+                closeQuietly(socket)
+                return null
+            }
+            socket.soTimeout = 0 // tanpa timeout baca (relay mengatur sendiri)
+            return socket
+        } catch (e: Exception) {
+            Log.w(TAG, "CONNECT MITM gagal ${session.remoteIp}:443", e)
+            closeQuietly(socket)
+            return null
+        }
+    }
+
+    private fun closeQuietly(socket: Socket?) {
+        try {
+            socket?.close()
+        } catch (e: Exception) {
+            // Abaikan.
         }
     }
 

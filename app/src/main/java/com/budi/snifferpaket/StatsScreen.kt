@@ -28,6 +28,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+private data class HostStat(
+    val host: String,
+    val requests: Int,
+    val bytesOut: Long,
+    val bytesIn: Long
+)
+
 @Composable
 fun StatsScreen(
     selectedApp: AppChoice? = null,
@@ -42,6 +49,9 @@ fun StatsScreen(
     val perDest by PacketStore.perDestBytes.collectAsState()
     val pkgStats by PacketStore.perPackageStats.collectAsState()
     val pkgDests by PacketStore.perPackageDestBytes.collectAsState()
+    val httpExchanges by HttpLog.exchanges.collectAsState()
+    val perHostOut by PacketStore.perHostOut.collectAsState()
+    val perHostIn by PacketStore.perHostIn.collectAsState()
     var saveMessage by remember { mutableStateOf("") }
     var savedUri by remember { mutableStateOf<android.net.Uri?>(null) }
 
@@ -64,6 +74,25 @@ fun StatsScreen(
     }
     val maxApp = topApps.firstOrNull()?.second?.toFloat() ?: 1f
     val maxDest = topDests.firstOrNull()?.second?.toFloat() ?: 1f
+
+    // Top host: gabungan request HTTPS (jumlah request + byte naik/turun)
+    // dan trafik paket yang host-nya diketahui dari SNI/DNS. Kalau host
+    // punya request HTTPS, pakai byte HTTPS-nya; kalau tidak, pakai byte paket.
+    val topHosts = run {
+        val hosts = (httpExchanges.map { it.host } + perHostOut.keys + perHostIn.keys).toSet()
+        hosts.map { h ->
+            val reqs = httpExchanges.count { it.host == h }
+            val httpOut = httpExchanges.filter { it.host == h }.sumOf { it.bytesOut }
+            val httpIn = httpExchanges.filter { it.host == h }.sumOf { it.bytesIn }
+            HostStat(
+                host = h,
+                requests = reqs,
+                bytesOut = if (httpOut > 0) httpOut else (perHostOut[h] ?: 0L),
+                bytesIn = if (httpIn > 0) httpIn else (perHostIn[h] ?: 0L)
+            )
+        }.sortedByDescending { it.bytesOut + it.bytesIn }.take(10)
+    }
+    val maxHost = topHosts.firstOrNull()?.let { (it.bytesOut + it.bytesIn).toFloat() } ?: 1f
 
     Column(
         modifier = modifier
@@ -122,6 +151,31 @@ fun StatsScreen(
                 }
                 LinearProgressIndicator(
                     progress = { (bytes.toFloat() / maxDest).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Text("Top host (HTTPS + trafik SNI/DNS)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        Spacer(modifier = Modifier.height(6.dp))
+        if (topHosts.isEmpty()) {
+            Text("Belum ada data.", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+        }
+        topHosts.forEach { h ->
+            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                Row {
+                    Text(h.host, modifier = Modifier.weight(1f), fontSize = 13.sp)
+                    Text("${h.requests} req", fontSize = 13.sp)
+                }
+                Row {
+                    Text(
+                        "↑ ${formatBytes(h.bytesOut)}   ↓ ${formatBytes(h.bytesIn)}",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { ((h.bytesOut + h.bytesIn).toFloat() / maxHost).coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth()
                 )
             }

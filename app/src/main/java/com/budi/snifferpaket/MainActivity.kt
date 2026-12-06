@@ -1,5 +1,6 @@
 package com.budi.snifferpaket
 
+import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Bundle
@@ -12,6 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,6 +35,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 private sealed class Tab(val label: String, val icon: ImageVector) {
     data object Tangkap : Tab("Tangkap", Icons.Filled.Visibility)
     data object Statistik : Tab("Statistik", Icons.Filled.BarChart)
+    data object Https : Tab("HTTPS", Icons.Filled.Lock)
     data object KirimRequest : Tab("Kirim Request", Icons.Filled.Send)
 }
 
@@ -43,10 +46,19 @@ class MainActivity : ComponentActivity() {
     // Aplikasi yang dipilih untuk di-sniff; null = semua aplikasi.
     private var selectedApp by mutableStateOf<AppChoice?>(null)
 
+    // Saklar MITM HTTPS (default mati). Disimpan di preferensi supaya
+    // tetap nyala saat VPN di-Start lagi.
+    private var mitmEnabled by mutableStateOf(false)
+
+    // Isian form Kirim Request dari "Kirim Ulang" di tab HTTPS.
+    private var requestPrefill by mutableStateOf<HttpHistoryItem?>(null)
+
     private lateinit var vpnPermissionLauncher: ActivityResultLauncher<Intent>
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        mitmEnabled = getSharedPreferences(PacketCaptureService.PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(PacketCaptureService.PREF_MITM_ENABLED, false)
         vpnPermissionLauncher = registerForActivityResult(
             ActivityResultContracts.StartActivityForResult()
         ) { result ->
@@ -56,7 +68,7 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             SnifferPaketTheme {
-                val tabs = listOf(Tab.Tangkap, Tab.Statistik, Tab.KirimRequest)
+                val tabs = listOf(Tab.Tangkap, Tab.Statistik, Tab.Https, Tab.KirimRequest)
                 val isCapturing by PacketStore.isCapturing.collectAsState()
                 // Ganti pilihan aplikasi saat VPN jalan = restart VPN supaya
                 // addAllowedApplication baru berlaku. Daftar + statistik tidak dihapus.
@@ -93,7 +105,27 @@ class MainActivity : ComponentActivity() {
                             onClearFilter = { selectedApp = null },
                             modifier = Modifier.padding(padding)
                         )
-                        Tab.KirimRequest -> RequestScreen(modifier = Modifier.padding(padding))
+                        Tab.Https -> HttpsScreen(
+                            mitmEnabled = mitmEnabled,
+                            onToggleMitm = { setMitmEnabled(it) },
+                            onReplay = { exchange ->
+                                requestPrefill = HttpHistoryItem(
+                                    method = exchange.method,
+                                    url = exchange.url,
+                                    headers = exchange.requestHeaders,
+                                    body = exchange.requestBody,
+                                    timeoutSec = 30,
+                                    timestamp = System.currentTimeMillis()
+                                )
+                                selectedTab = Tab.KirimRequest
+                            },
+                            modifier = Modifier.padding(padding)
+                        )
+                        Tab.KirimRequest -> RequestScreen(
+                            prefill = requestPrefill,
+                            onPrefillConsumed = { requestPrefill = null },
+                            modifier = Modifier.padding(padding)
+                        )
                     }
                 }
             }
@@ -120,8 +152,24 @@ class MainActivity : ComponentActivity() {
         val intent = Intent(this, PacketCaptureService::class.java).apply {
             action = PacketCaptureService.ACTION_START
             allowedPackage?.let { putExtra(PacketCaptureService.EXTRA_ALLOWED_APP, it) }
+            putExtra(PacketCaptureService.EXTRA_MITM_ENABLED, mitmEnabled)
         }
         startForegroundService(intent)
+    }
+
+    // Ubah saklar MITM: simpan preferensi, lalu kabari service yang sedang
+    // jalan (tanpa restart VPN — routing diputuskan per koneksi baru).
+    private fun setMitmEnabled(enabled: Boolean) {
+        mitmEnabled = enabled
+        getSharedPreferences(PacketCaptureService.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(PacketCaptureService.PREF_MITM_ENABLED, enabled).apply()
+        if (PacketStore.isCapturing.value) {
+            val intent = Intent(this, PacketCaptureService::class.java).apply {
+                action = PacketCaptureService.ACTION_SET_MITM
+                putExtra(PacketCaptureService.EXTRA_MITM_ENABLED, enabled)
+            }
+            startService(intent)
+        }
     }
 
     // Restart VPN saat pilihan aplikasi berubah. Stop dulu, lalu start lagi

@@ -65,6 +65,13 @@ object PacketStore {
     val perPackageDestBytes: StateFlow<Map<String, Map<String, Long>>> =
         _perPackageDestBytes.asStateFlow()
 
+    // Byte naik/turun per host (dari SNI/DNS), untuk bagian "Top host" di Statistik.
+    private val _perHostOut = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val perHostOut: StateFlow<Map<String, Long>> = _perHostOut.asStateFlow()
+
+    private val _perHostIn = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val perHostIn: StateFlow<Map<String, Long>> = _perHostIn.asStateFlow()
+
     private val rawPackets = ArrayDeque<RawPacket>()
     private val lock = Any()
 
@@ -128,6 +135,18 @@ object PacketStore {
                 pkgDestMap[pkg] = perDest
                 _perPackageDestBytes.value = pkgDestMap
             }
+            // Byte per host (kalau host-nya diketahui dari SNI/DNS).
+            record.host?.let { h ->
+                if (record.direction == Direction.KELUAR) {
+                    val m = _perHostOut.value.toMutableMap()
+                    m[h] = (m[h] ?: 0L) + record.size
+                    _perHostOut.value = m
+                } else {
+                    val m = _perHostIn.value.toMutableMap()
+                    m[h] = (m[h] ?: 0L) + record.size
+                    _perHostIn.value = m
+                }
+            }
             if (raw != null) {
                 rawPackets.addLast(RawPacket(System.currentTimeMillis() * 1000L, raw.copyOf()))
                 if (rawPackets.size > MAX_RAW) rawPackets.removeFirst()
@@ -147,6 +166,8 @@ object PacketStore {
             _perDestBytes.value = emptyMap()
             _perPackageStats.value = emptyMap()
             _perPackageDestBytes.value = emptyMap()
+            _perHostOut.value = emptyMap()
+            _perHostIn.value = emptyMap()
             rawPackets.clear()
             rawById.clear()
         }

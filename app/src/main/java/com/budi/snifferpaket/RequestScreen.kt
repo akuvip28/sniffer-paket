@@ -25,6 +25,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -135,7 +136,11 @@ private fun saveHistory(context: Context, history: List<HttpHistoryItem>) {
 }
 
 @Composable
-fun RequestScreen(modifier: Modifier = Modifier) {
+fun RequestScreen(
+    modifier: Modifier = Modifier,
+    prefill: HttpHistoryItem? = null,
+    onPrefillConsumed: (() -> Unit)? = null
+) {
     val context = LocalContext.current
     val isCapturing by PacketStore.isCapturing.collectAsState()
     val scope = rememberCoroutineScope()
@@ -149,6 +154,20 @@ fun RequestScreen(modifier: Modifier = Modifier) {
     var sending by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf("") }
     var history by remember { mutableStateOf(loadHistory(context)) }
+
+    // Isi form dari "Kirim Ulang" di tab HTTPS (sekali saja, lalu dibersihkan
+    // supaya tidak menimpa editan pengguna saat tab dibuka lagi).
+    LaunchedEffect(prefill) {
+        prefill?.let { item ->
+            method = item.method
+            url = item.url
+            headers.clear()
+            headers.addAll(item.headers)
+            body = item.body
+            timeoutText = item.timeoutSec.toString()
+            onPrefillConsumed?.invoke()
+        }
+    }
 
     fun doSend() {
         formError = ""
