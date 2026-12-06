@@ -33,6 +33,13 @@ android {
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.14"
     }
+    // bcprov + bcpkix sama-sama membawa META-INF/versions/9/OSGI-INF/MANIFEST.MF
+    // (3 salinan) — buang duplikatnya supaya APK bisa dipaket.
+    packaging {
+        resources {
+            excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+        }
+    }
 }
 
 dependencies {
