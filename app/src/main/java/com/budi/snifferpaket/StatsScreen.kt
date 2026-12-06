@@ -51,19 +51,19 @@ fun StatsScreen(
     val shownBytesOut = selStats?.bytesOut ?: bytesOut
     val shownBytesIn = selStats?.bytesIn ?: bytesIn
     val topApps = if (selectedApp == null) {
-        perApp.entries.sortedByDescending { it.value }.take(10)
+        perApp.entries.sortedByDescending { it.value }.take(10).map { it.key to it.value }
     } else {
         val total = (selStats?.bytesOut ?: 0L) + (selStats?.bytesIn ?: 0L)
         if (total > 0) listOf(selectedApp.name to total) else emptyList()
     }
     val topDests = if (selectedApp == null) {
-        perDest.entries.sortedByDescending { it.value }.take(10)
+        perDest.entries.sortedByDescending { it.value }.take(10).map { it.key to it.value }
     } else {
         pkgDests[selectedApp.packageName].orEmpty().entries
             .sortedByDescending { it.value }.take(10).map { it.key to it.value }
     }
-    val maxApp = topApps.firstOrNull()?.value?.toFloat() ?: 1f
-    val maxDest = topDests.firstOrNull()?.value?.toFloat() ?: 1f
+    val maxApp = topApps.firstOrNull()?.second?.toFloat() ?: 1f
+    val maxDest = topDests.firstOrNull()?.second?.toFloat() ?: 1f
 
     Column(
         modifier = modifier
