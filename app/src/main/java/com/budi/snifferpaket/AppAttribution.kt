@@ -6,7 +6,7 @@ import java.io.File
 data class AppInfo(val name: String, val packageName: String?)
 
 /**
- * Atribusi paket ke aplikasi: petakan port lokal -> UID lewat /proc/net/*,
+ * Atribusi paket ke aplikasi: petakan port lokal -> UID lewat /proc/net/tcp dan udp,
  * lalu UID -> nama aplikasi lewat PackageManager.
  * Cache dipakai supaya tidak baca file /proc dan PackageManager tiap paket.
  */

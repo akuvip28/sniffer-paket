@@ -410,7 +410,7 @@ class PacketCaptureService : VpnService() {
 
     private fun sendSynAck(session: TcpSession) {
         val pkt = buildTcpPacket(
-            session.remoteIp, session.remotePort, TUN_ADDRESS, session.localPort,
+            session.remoteIp, TUN_ADDRESS, session.remotePort, session.localPort,
             session.ourIsn, session.clientSeq, 0x12, ByteArray(0)
         )
         session.ourSeq = session.ourIsn + 1 // SYN menghabiskan 1 nomor urut
@@ -420,7 +420,7 @@ class PacketCaptureService : VpnService() {
 
     private fun sendAck(session: TcpSession) {
         val pkt = buildTcpPacket(
-            session.remoteIp, session.remotePort, TUN_ADDRESS, session.localPort,
+            session.remoteIp, TUN_ADDRESS, session.remotePort, session.localPort,
             session.ourSeq, session.clientSeq, 0x10, ByteArray(0)
         )
         outQueue.offer(pkt)
@@ -432,7 +432,7 @@ class PacketCaptureService : VpnService() {
         if (session.finSent) return
         session.finSent = true
         val pkt = buildTcpPacket(
-            session.remoteIp, session.remotePort, TUN_ADDRESS, session.localPort,
+            session.remoteIp, TUN_ADDRESS, session.remotePort, session.localPort,
             session.ourSeq, session.clientSeq, 0x11, ByteArray(0)
         )
         session.ourSeq += 1 // FIN menghabiskan 1 nomor urut
@@ -442,7 +442,7 @@ class PacketCaptureService : VpnService() {
 
     private fun sendRstToClient(session: TcpSession) {
         val pkt = buildTcpPacket(
-            session.remoteIp, session.remotePort, TUN_ADDRESS, session.localPort,
+            session.remoteIp, TUN_ADDRESS, session.remotePort, session.localPort,
             0L, session.clientSeq, 0x14, ByteArray(0)
         )
         outQueue.offer(pkt)
@@ -457,7 +457,7 @@ class PacketCaptureService : VpnService() {
         var rstAck = seq + payloadLen
         if (flags and 0x02 != 0) rstAck += 1
         if (flags and 0x01 != 0) rstAck += 1
-        val pkt = buildTcpPacket(srcIp, srcPort, dstIp, dstPort, rstSeq, rstAck, 0x14, ByteArray(0))
+        val pkt = buildTcpPacket(srcIp, dstIp, srcPort, dstPort, rstSeq, rstAck, 0x14, ByteArray(0))
         outQueue.offer(pkt)
     }
 
@@ -497,7 +497,7 @@ class PacketCaptureService : VpnService() {
                         val chunk = minOf(MAX_SEGMENT, n - off)
                         val payload = buf.copyOfRange(off, off + chunk)
                         val pkt = buildTcpPacket(
-                            session.remoteIp, session.remotePort, TUN_ADDRESS, session.localPort,
+                            session.remoteIp, TUN_ADDRESS, session.remotePort, session.localPort,
                             session.ourSeq, session.clientSeq, 0x18, payload
                         )
                         session.ourSeq += chunk
@@ -583,7 +583,7 @@ class PacketCaptureService : VpnService() {
                     session.lastActivity = System.currentTimeMillis()
                     val payload = dp.data.copyOfRange(0, dp.length)
                     val pkt = buildUdpPacket(
-                        session.remoteIp, session.remotePort, TUN_ADDRESS, session.localPort, payload
+                        session.remoteIp, TUN_ADDRESS, session.remotePort, session.localPort, payload
                     )
                     outQueue.offer(pkt)
                     val app = AppAttribution.resolve(applicationContext, session.localPort)
