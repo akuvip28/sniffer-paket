@@ -6,10 +6,12 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.SequenceInputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketAddress
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.util.Locale
@@ -173,11 +175,20 @@ class MitmProxy(
                 closeQuietly(client)
                 return
             }
+            if (clientHello == null) {
+                // Intip gagal — byte ClientHello mungkin sudah sebagian terbaca
+                // dari socket; tutup saja supaya pemanggil (VPN) fallback ke
+                // sambungan langsung dan internet tetap jalan.
+                closeQuietly(client)
+                return
+            }
             // Bungkus socket klien jadi SSLSocket server-side; byte ClientHello
-            // yang sudah dibaca dikembalikan lewat consumed stream.
-            val consumed = ByteArrayInputStream(clientHello ?: ByteArray(0))
+            // yang sudah dibaca dikembalikan lewat getInputStream() wrapper
+            // (overload createSocket(Socket, InputStream, boolean) tidak
+            // diterima compiler Android SDK, jadi pakai cara ini).
             val clientTls = try {
-                val s = serverCtx.socketFactory.createSocket(client, consumed, true) as SSLSocket
+                val replayed = ReplayedInputSocket(client, clientHello)
+                val s = serverCtx.socketFactory.createSocket(replayed, host, 443, true) as SSLSocket
                 s.useClientMode = false
                 s.soTimeout = IDLE_TIMEOUT_MS
                 s.startHandshake()
@@ -220,6 +231,48 @@ class MitmProxy(
             return head + body
         } catch (e: Exception) {
             return null
+        }
+    }
+
+    // Socket pembungkus yang mengembalikan byte awalan (ClientHello yang sudah
+    // diintip) sebelum byte dari socket asli — supaya SSLSocket bisa handshake
+    // meski byte awalnya sudah dibaca duluan. Semua hal lain didelegasikan
+    // ke socket asli.
+    private class ReplayedInputSocket(
+        private val delegate: Socket,
+        prefix: ByteArray
+    ) : Socket() {
+        private val replayedIn: InputStream =
+            SequenceInputStream(ByteArrayInputStream(prefix), delegate.getInputStream())
+
+        override fun getInputStream(): InputStream = replayedIn
+        override fun getOutputStream(): OutputStream = delegate.getOutputStream()
+        override fun getInetAddress(): InetAddress? = delegate.inetAddress
+        override fun getPort(): Int = delegate.port
+        override fun getLocalAddress(): InetAddress = delegate.localAddress
+        override fun getLocalPort(): Int = delegate.localPort
+        override fun getRemoteSocketAddress(): SocketAddress? = delegate.remoteSocketAddress
+        override fun getLocalSocketAddress(): SocketAddress? = delegate.localSocketAddress
+        override fun isConnected(): Boolean = delegate.isConnected
+        override fun isClosed(): Boolean = delegate.isClosed
+        override fun isInputShutdown(): Boolean = delegate.isInputShutdown
+        override fun isOutputShutdown(): Boolean = delegate.isOutputShutdown
+        override fun setSoTimeout(timeout: Int) {
+            delegate.soTimeout = timeout
+        }
+        override fun getSoTimeout(): Int = delegate.soTimeout
+        override fun setTcpNoDelay(on: Boolean) {
+            delegate.tcpNoDelay = on
+        }
+        override fun getTcpNoDelay(): Boolean = delegate.tcpNoDelay
+        override fun shutdownInput() {
+            delegate.shutdownInput()
+        }
+        override fun shutdownOutput() {
+            delegate.shutdownOutput()
+        }
+        override fun close() {
+            delegate.close()
         }
     }
 
@@ -315,7 +368,10 @@ class MitmProxy(
                     statusCode = parseStatusCode(statusLine)
                 }
                 if (!respOk) break
-                clientOut.write(respHead)
+                // respHead adalah var yang ditimpa di loop di atas, jadi
+                // smart-cast Kotlin batal — kunci ke val non-null di sini.
+                val respHeadOk = respHead ?: break
+                clientOut.write(respHeadOk)
                 clientOut.flush()
                 val respCap = BodyCapture()
                 val respBodyBytes = if (responseHasBody(method, statusCode)) {
@@ -339,7 +395,7 @@ class MitmProxy(
                         responseBody = bodyToText(respCap, respBodyBytes, respHeaders),
                         responseBodyTruncated = respCap.truncated,
                         bytesOut = reqHead.size.toLong() + reqBodyBytes,
-                        bytesIn = respHead.size.toLong() + respBodyBytes
+                        bytesIn = respHeadOk.size.toLong() + respBodyBytes
                     )
                 )
                 val connClose =
