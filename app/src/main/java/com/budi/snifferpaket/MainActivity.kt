@@ -36,6 +36,9 @@ class MainActivity : ComponentActivity() {
 
     private var selectedTab by mutableStateOf<Tab>(Tab.Tangkap)
 
+    // Aplikasi yang dipilih untuk di-sniff; null = semua aplikasi.
+    private var selectedApp by mutableStateOf<AppChoice?>(null)
+
     private lateinit var vpnPermissionLauncher: ActivityResultLauncher<Intent>
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -69,9 +72,15 @@ class MainActivity : ComponentActivity() {
                         Tab.Tangkap -> CaptureScreen(
                             onStartCapture = { requestVpnPermission() },
                             onStopCapture = { stopCaptureService() },
+                            selectedApp = selectedApp,
+                            onSelectApp = { selectedApp = it },
                             modifier = Modifier.padding(padding)
                         )
-                        Tab.Statistik -> StatsScreen(modifier = Modifier.padding(padding))
+                        Tab.Statistik -> StatsScreen(
+                            selectedApp = selectedApp,
+                            onClearFilter = { selectedApp = null },
+                            modifier = Modifier.padding(padding)
+                        )
                         Tab.KirimRequest -> RequestScreen(modifier = Modifier.padding(padding))
                     }
                 }

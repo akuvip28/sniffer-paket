@@ -25,6 +25,9 @@ data class PacketRecord(
 
 data class RawPacket(val timeMicros: Long, val bytes: ByteArray)
 
+/** Total paket dan byte untuk satu package aplikasi. */
+data class PackageStats(val packets: Long, val bytesOut: Long, val bytesIn: Long)
+
 /** Penyimpanan paket hasil tangkapan (in-memory, dibatasi supaya HP tidak penuh). */
 object PacketStore {
     private const val MAX_PACKETS = 500
@@ -50,6 +53,15 @@ object PacketStore {
 
     private val _perDestBytes = MutableStateFlow<Map<String, Long>>(emptyMap())
     val perDestBytes: StateFlow<Map<String, Long>> = _perDestBytes.asStateFlow()
+
+    // Statistik per package aplikasi (kunci = packageName), supaya layar
+    // Tangkap dan Statistik bisa difilter ke satu aplikasi saja.
+    private val _perPackageStats = MutableStateFlow<Map<String, PackageStats>>(emptyMap())
+    val perPackageStats: StateFlow<Map<String, PackageStats>> = _perPackageStats.asStateFlow()
+
+    private val _perPackageDestBytes = MutableStateFlow<Map<String, Map<String, Long>>>(emptyMap())
+    val perPackageDestBytes: StateFlow<Map<String, Map<String, Long>>> =
+        _perPackageDestBytes.asStateFlow()
 
     private val rawPackets = ArrayDeque<RawPacket>()
     private val lock = Any()
@@ -84,6 +96,22 @@ object PacketStore {
             val destMap = _perDestBytes.value.toMutableMap()
             destMap[destKey] = (destMap[destKey] ?: 0L) + record.size
             _perDestBytes.value = destMap
+            record.packageName?.let { pkg ->
+                val cur = _perPackageStats.value[pkg] ?: PackageStats(0, 0, 0)
+                val upd = if (record.direction == Direction.KELUAR) {
+                    cur.copy(packets = cur.packets + 1, bytesOut = cur.bytesOut + record.size)
+                } else {
+                    cur.copy(packets = cur.packets + 1, bytesIn = cur.bytesIn + record.size)
+                }
+                val statsMap = _perPackageStats.value.toMutableMap()
+                statsMap[pkg] = upd
+                _perPackageStats.value = statsMap
+                val pkgDestMap = _perPackageDestBytes.value.toMutableMap()
+                val perDest = pkgDestMap[pkg]?.toMutableMap() ?: mutableMapOf()
+                perDest[destKey] = (perDest[destKey] ?: 0L) + record.size
+                pkgDestMap[pkg] = perDest
+                _perPackageDestBytes.value = pkgDestMap
+            }
             if (raw != null) {
                 rawPackets.addLast(RawPacket(System.currentTimeMillis() * 1000L, raw.copyOf()))
                 if (rawPackets.size > MAX_RAW) rawPackets.removeFirst()
@@ -101,6 +129,8 @@ object PacketStore {
             _bytesIn.value = 0
             _perAppBytes.value = emptyMap()
             _perDestBytes.value = emptyMap()
+            _perPackageStats.value = emptyMap()
+            _perPackageDestBytes.value = emptyMap()
             rawPackets.clear()
         }
     }

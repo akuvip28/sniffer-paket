@@ -29,18 +29,39 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-fun StatsScreen(modifier: Modifier = Modifier) {
+fun StatsScreen(
+    selectedApp: AppChoice? = null,
+    onClearFilter: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
     val totalPackets by PacketStore.totalPackets.collectAsState()
     val bytesOut by PacketStore.bytesOut.collectAsState()
     val bytesIn by PacketStore.bytesIn.collectAsState()
     val perApp by PacketStore.perAppBytes.collectAsState()
     val perDest by PacketStore.perDestBytes.collectAsState()
+    val pkgStats by PacketStore.perPackageStats.collectAsState()
+    val pkgDests by PacketStore.perPackageDestBytes.collectAsState()
     var saveMessage by remember { mutableStateOf("") }
     var savedUri by remember { mutableStateOf<android.net.Uri?>(null) }
 
-    val topApps = perApp.entries.sortedByDescending { it.value }.take(10)
-    val topDests = perDest.entries.sortedByDescending { it.value }.take(10)
+    // Kalau satu aplikasi dipilih, semua angka di layar ini hanya untuk aplikasi itu.
+    val selStats = selectedApp?.let { pkgStats[it.packageName] }
+    val shownTotalPackets = selStats?.packets ?: totalPackets
+    val shownBytesOut = selStats?.bytesOut ?: bytesOut
+    val shownBytesIn = selStats?.bytesIn ?: bytesIn
+    val topApps = if (selectedApp == null) {
+        perApp.entries.sortedByDescending { it.value }.take(10)
+    } else {
+        val total = (selStats?.bytesOut ?: 0L) + (selStats?.bytesIn ?: 0L)
+        if (total > 0) listOf(selectedApp.name to total) else emptyList()
+    }
+    val topDests = if (selectedApp == null) {
+        perDest.entries.sortedByDescending { it.value }.take(10)
+    } else {
+        pkgDests[selectedApp.packageName].orEmpty().entries
+            .sortedByDescending { it.value }.take(10).map { it.key to it.value }
+    }
     val maxApp = topApps.firstOrNull()?.value?.toFloat() ?: 1f
     val maxDest = topDests.firstOrNull()?.value?.toFloat() ?: 1f
 
@@ -52,9 +73,21 @@ fun StatsScreen(modifier: Modifier = Modifier) {
     ) {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp)) {
-                Text("Total paket: $totalPackets", fontWeight = FontWeight.Bold)
-                Text("Total kirim: ${formatBytes(bytesOut)}")
-                Text("Total terima: ${formatBytes(bytesIn)}")
+                if (selectedApp != null) {
+                    Text("Aplikasi: ${selectedApp.name}", fontWeight = FontWeight.Bold)
+                }
+                Text("Total paket: $shownTotalPackets", fontWeight = FontWeight.Bold)
+                Text("Total kirim: ${formatBytes(shownBytesOut)}")
+                Text("Total terima: ${formatBytes(shownBytesIn)}")
+                if (selectedApp != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { onClearFilter?.invoke() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Tampilkan semua aplikasi")
+                    }
+                }
             }
         }
         Spacer(modifier = Modifier.height(12.dp))

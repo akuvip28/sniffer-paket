@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Delete
@@ -38,6 +40,8 @@ import androidx.compose.ui.unit.sp
 fun CaptureScreen(
     onStartCapture: () -> Unit,
     onStopCapture: () -> Unit,
+    selectedApp: AppChoice?,
+    onSelectApp: (AppChoice?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isCapturing by PacketStore.isCapturing.collectAsState()
@@ -45,12 +49,13 @@ fun CaptureScreen(
     val totalPackets by PacketStore.totalPackets.collectAsState()
     val bytesOut by PacketStore.bytesOut.collectAsState()
     val bytesIn by PacketStore.bytesIn.collectAsState()
+    val pkgStats by PacketStore.perPackageStats.collectAsState()
     var protoFilter by remember { mutableStateOf("Semua") }
-    var appFilter by remember { mutableStateOf("") }
+    var showPicker by remember { mutableStateOf(false) }
 
     val filtered = packets.filter { p ->
         (protoFilter == "Semua" || p.protocol == protoFilter) &&
-            (appFilter.isBlank() || p.appName.contains(appFilter, ignoreCase = true))
+            (selectedApp == null || p.packageName == selectedApp.packageName)
     }
 
     Column(
@@ -75,7 +80,15 @@ fun CaptureScreen(
                     }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
-                Text("Paket: $totalPackets  •  Kirim: ${formatBytes(bytesOut)}  •  Terima: ${formatBytes(bytesIn)}")
+                val shownStats = selectedApp?.let { pkgStats[it.packageName] }
+                Text(
+                    if (selectedApp == null) {
+                        "Paket: $totalPackets  •  Kirim: ${formatBytes(bytesOut)}  •  Terima: ${formatBytes(bytesIn)}"
+                    } else {
+                        val s = shownStats ?: PackageStats(0, 0, 0)
+                        "${selectedApp.name} — Paket: ${s.packets}  •  Kirim: ${formatBytes(s.bytesOut)}  •  Terima: ${formatBytes(s.bytesIn)}"
+                    }
+                )
                 if (!isCapturing) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
@@ -103,17 +116,22 @@ fun CaptureScreen(
                 Icon(Icons.Filled.Delete, contentDescription = "Bersihkan log")
             }
         }
-        androidx.compose.material3.OutlinedTextField(
-            value = appFilter,
-            onValueChange = { appFilter = it },
-            label = { Text("Filter aplikasi (mis. chrome)") },
-            singleLine = true,
+        OutlinedButton(
+            onClick = { showPicker = true },
             modifier = Modifier.fillMaxWidth()
-        )
+        ) {
+            Icon(Icons.Filled.Apps, contentDescription = null)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Aplikasi: ${selectedApp?.name ?: "Semua aplikasi"}")
+        }
         Spacer(modifier = Modifier.height(8.dp))
         if (filtered.isEmpty()) {
             Text(
-                text = if (isCapturing) "Menunggu paket…" else "Belum ada paket. Tap Start untuk mulai menangkap.",
+                text = when {
+                    selectedApp != null -> "Belum ada paket tertangkap dari ${selectedApp.name}."
+                    isCapturing -> "Menunggu paket…"
+                    else -> "Belum ada paket. Tap Start untuk mulai menangkap."
+                },
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
             )
         }
@@ -162,6 +180,13 @@ fun CaptureScreen(
                     }
                 }
             }
+        }
+        if (showPicker) {
+            AppPickerDialog(
+                current = selectedApp,
+                onPick = { onSelectApp(it); showPicker = false },
+                onDismiss = { showPicker = false }
+            )
         }
     }
 }
