@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -41,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -239,6 +241,15 @@ private fun PacketDetailDialog(
     val info = packet.info.ifBlank { "-" }
     val protokol = packet.protocol.ifBlank { "-" }
 
+    // Byte mentah paket (ditautkan lewat id record) + hasil parse-nya.
+    val raw = remember(packet.id) { PacketStore.rawBytes(packet.id) }
+    val parsed = remember(raw) { raw?.let { parsePacket(it) } }
+    val header = remember(parsed) { parsed?.let { headerText(it) } }
+    val hex = remember(raw) { raw?.let { hexDump(it) } }
+    val payload = remember(raw, parsed) {
+        if (raw == null || parsed == null) null else payloadText(raw, parsed.payloadOffset)
+    }
+
     val detailText = buildString {
         appendLine("Waktu: $waktu")
         appendLine("Arah: $arah")
@@ -247,7 +258,22 @@ private fun PacketDetailDialog(
         appendLine("Sumber: $sumber")
         appendLine("Tujuan: $tujuan")
         appendLine("Ukuran: $ukuran")
-        append("Info: $info")
+        appendLine("Info: $info")
+        if (header != null) {
+            appendLine()
+            appendLine("Header:")
+            appendLine(header)
+        }
+        if (hex != null) {
+            appendLine()
+            appendLine("Data (hex):")
+            appendLine(hex)
+        }
+        if (payload != null) {
+            appendLine()
+            appendLine("Data teks:")
+            append(payload)
+        }
     }
 
     AlertDialog(
@@ -266,6 +292,28 @@ private fun PacketDetailDialog(
                 DetailRow("Tujuan", tujuan)
                 DetailRow("Ukuran", ukuran)
                 DetailRow("Info", info)
+                if (raw == null) {
+                    DetailRow("Data", "Data paket tidak tersedia.")
+                } else {
+                    DetailRow("Header", header ?: "-")
+                    Column {
+                        Text(
+                            text = "Data (hex)",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        ) {
+                            Text(
+                                text = hex ?: "-",
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                    DetailRow("Data teks", payload ?: "-", mono = true)
+                }
                 if (copied) {
                     Text(
                         text = "Detail disalin",
@@ -296,13 +344,17 @@ private fun PacketDetailDialog(
 }
 
 @Composable
-private fun DetailRow(label: String, value: String) {
+private fun DetailRow(label: String, value: String, mono: Boolean = false) {
     Column {
         Text(
             text = label,
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
         )
-        Text(text = value, fontSize = 13.sp)
+        Text(
+            text = value,
+            fontSize = if (mono) 12.sp else 13.sp,
+            fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default
+        )
     }
 }

@@ -20,7 +20,8 @@ data class PacketRecord(
     val dstIp: String,
     val dstPort: Int,
     val size: Int,
-    val info: String // mis. "SYN", "PSH+ACK", "Echo request"
+    val info: String, // mis. "SYN", "PSH+ACK", "Echo request"
+    val id: Long = 0L // nomor urut, diisi PacketStore.add — kunci byte mentah paket
 )
 
 data class RawPacket(val timeMicros: Long, val bytes: ByteArray)
@@ -66,6 +67,15 @@ object PacketStore {
     private val rawPackets = ArrayDeque<RawPacket>()
     private val lock = Any()
 
+    // Nomor urut record + byte mentah paket per record (untuk dialog detail).
+    // Dibatasi: saat record terbuang dari daftar (lebih dari MAX_PACKETS),
+    // byte mentahnya ikut dibuang supaya memori tidak membengkak.
+    private var nextId = 1L
+    private val rawById = HashMap<Long, ByteArray>()
+
+    /** Byte mentah paket untuk satu record. Null kalau tidak ada / sudah terbuang. */
+    fun rawBytes(id: Long): ByteArray? = synchronized(lock) { rawById[id] }
+
     fun setCapturing(v: Boolean) {
         _isCapturing.value = v
     }
@@ -75,13 +85,18 @@ object PacketStore {
      * paket tetap dihitung di total + disimpan mentah untuk PCAP, tapi tidak
      * ditampilkan di daftar supaya layar tidak banjir ACK.
      */
-    fun add(record: PacketRecord, raw: ByteArray?, visible: Boolean = true) {
+    fun add(rec: PacketRecord, raw: ByteArray?, visible: Boolean = true) {
         synchronized(lock) {
+            val record = rec.copy(id = nextId++)
             if (visible) {
                 val list = _packets.value.toMutableList()
                 list.add(0, record)
-                if (list.size > MAX_PACKETS) list.removeAt(list.size - 1)
+                if (list.size > MAX_PACKETS) {
+                    val removed = list.removeAt(list.size - 1)
+                    rawById.remove(removed.id)
+                }
                 _packets.value = list
+                if (raw != null) rawById[record.id] = raw.copyOf()
             }
             _totalPackets.value = _totalPackets.value + 1
             if (record.direction == Direction.KELUAR) {
@@ -132,6 +147,7 @@ object PacketStore {
             _perPackageStats.value = emptyMap()
             _perPackageDestBytes.value = emptyMap()
             rawPackets.clear()
+            rawById.clear()
         }
     }
 }
