@@ -107,7 +107,7 @@ class MainActivity : ComponentActivity() {
                         )
                         Tab.Https -> HttpsScreen(
                             mitmEnabled = mitmEnabled,
-                            onToggleMitm = { setMitmEnabled(it) },
+                            onToggleMitm = { applyMitmEnabled(it) },
                             onReplay = { exchange ->
                                 requestPrefill = HttpHistoryItem(
                                     method = exchange.method,
@@ -159,7 +159,9 @@ class MainActivity : ComponentActivity() {
 
     // Ubah saklar MITM: simpan preferensi, lalu kabari service yang sedang
     // jalan (tanpa restart VPN — routing diputuskan per koneksi baru).
-    private fun setMitmEnabled(enabled: Boolean) {
+    // (Namanya applyMitmEnabled, bukan setMitmEnabled, supaya tidak bentrok
+    // dengan setter JVM dari properti mitmEnabled di atas.)
+    private fun applyMitmEnabled(enabled: Boolean) {
         mitmEnabled = enabled
         getSharedPreferences(PacketCaptureService.PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putBoolean(PacketCaptureService.PREF_MITM_ENABLED, enabled).apply()
