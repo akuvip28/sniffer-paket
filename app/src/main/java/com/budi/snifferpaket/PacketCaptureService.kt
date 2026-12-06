@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -41,6 +42,8 @@ class PacketCaptureService : VpnService() {
     companion object {
         const val ACTION_START = "com.budi.snifferpaket.START"
         const val ACTION_STOP = "com.budi.snifferpaket.STOP"
+        const val EXTRA_ALLOWED_APP = "com.budi.snifferpaket.ALLOWED_APP"
+        private const val HOST_MAP_MAX_AGE_MS = 600_000L
         private const val TAG = "SnifferPaket"
         private const val NOTIF_ID = 1
         private const val CHANNEL_ID = "sniffer_paket_channel"
@@ -84,6 +87,9 @@ class PacketCaptureService : VpnService() {
     private val outQueue = LinkedBlockingQueue<ByteArray>()
     private val udpMap = ConcurrentHashMap<Int, UdpSession>()
     private val tcpMap = ConcurrentHashMap<Int, TcpSession>()
+    // Nama host per koneksi (ip:port server -> host + waktu), supaya paket
+    // balasan dari IP yang sama ikut menampilkan host-nya. Dibersihkan berkala.
+    private val hostByFlow = ConcurrentHashMap<String, Pair<String, Long>>()
     private var ipId = 0
 
     // ------------------------------------------------------------------ siklus
@@ -96,7 +102,7 @@ class PacketCaptureService : VpnService() {
                 return START_NOT_STICKY
             }
             ACTION_START -> {
-                startCapture()
+                startCapture(intent.getStringExtra(EXTRA_ALLOWED_APP))
                 return START_STICKY
             }
         }
@@ -108,18 +114,28 @@ class PacketCaptureService : VpnService() {
         super.onDestroy()
     }
 
-    private fun startCapture() {
+    private fun startCapture(allowedApp: String? = null) {
         if (running.get()) return
         createNotificationChannel()
         startForeground(NOTIF_ID, buildNotification())
+        val builder = Builder()
+            .setSession("Sniffer Paket")
+            .addAddress(TUN_ADDRESS, 32)
+            .addRoute("0.0.0.0", 0)
+            .addDnsServer("8.8.8.8")
+            .setMtu(MTU)
+        if (!allowedApp.isNullOrBlank()) {
+            // Hanya aplikasi ini yang masuk VPN (API resmi Android).
+            try {
+                builder.addAllowedApplication(allowedApp)
+            } catch (e: PackageManager.NameNotFoundException) {
+                Log.w(TAG, "addAllowedApplication gagal: aplikasi tidak ditemukan: $allowedApp", e)
+            } catch (e: Exception) {
+                Log.w(TAG, "addAllowedApplication gagal: $allowedApp", e)
+            }
+        }
         val fd = try {
-            Builder()
-                .setSession("Sniffer Paket")
-                .addAddress(TUN_ADDRESS, 32)
-                .addRoute("0.0.0.0", 0)
-                .addDnsServer("8.8.8.8")
-                .setMtu(MTU)
-                .establish()
+            builder.establish()
         } catch (e: Exception) {
             Log.e(TAG, "establish() gagal", e)
             null
@@ -248,6 +264,11 @@ class PacketCaptureService : VpnService() {
                         udpIt.remove()
                     }
                 }
+                val hostIt = hostByFlow.entries.iterator()
+                while (hostIt.hasNext()) {
+                    val e = hostIt.next()
+                    if (now - e.value.second > HOST_MAP_MAX_AGE_MS) hostIt.remove()
+                }
             }
         } catch (e: InterruptedException) {
             // Service berhenti.
@@ -314,9 +335,17 @@ class PacketCaptureService : VpnService() {
         }.trim()
         val isPureAck = isAck && !isSyn && !isFin && !isRst && !isPsh && payloadLen == 0
         val app = AppAttribution.resolve(applicationContext, srcPort)
+        // SNI ada di paket pertama yang membawa data ClientHello (port 443).
+        // Simpan ke peta host supaya paket berikutnya + balasan ikut menampilkan host-nya.
+        var host: String? = null
+        if (dstPort == 443 && payloadLen > 0) {
+            host = extractSni(pkt.copyOfRange(payloadStart, len))
+            if (host != null) hostByFlow["$dstIp:$dstPort"] = host to System.currentTimeMillis()
+        }
+        if (host == null) host = hostByFlow["$dstIp:$dstPort"]?.first
         PacketStore.add(
             PacketRecord(System.currentTimeMillis(), Direction.KELUAR, "TCP",
-                app.name, app.packageName, srcIp, srcPort, dstIp, dstPort, len, info),
+                app.name, app.packageName, srcIp, srcPort, dstIp, dstPort, len, info, host = host),
             pkt, !isPureAck
         )
 
@@ -525,10 +554,11 @@ class PacketCaptureService : VpnService() {
 
     private fun logIncomingTcp(session: TcpSession, pkt: ByteArray, info: String, visible: Boolean = true) {
         val app = AppAttribution.resolve(applicationContext, session.localPort)
+        val host = hostByFlow["${session.remoteIp}:${session.remotePort}"]?.first
         PacketStore.add(
             PacketRecord(System.currentTimeMillis(), Direction.MASUK, "TCP",
                 app.name, app.packageName, session.remoteIp, session.remotePort,
-                TUN_ADDRESS, session.localPort, pkt.size, info),
+                TUN_ADDRESS, session.localPort, pkt.size, info, host = host),
             pkt, visible
         )
     }
@@ -544,9 +574,16 @@ class PacketCaptureService : VpnService() {
         if (payloadStart > len) return
         val payload = pkt.copyOfRange(payloadStart, len)
         val app = AppAttribution.resolve(applicationContext, srcPort)
+        // Query DNS (port 53) berisi nama host yang ditanya, dalam teks polos.
+        var host: String? = null
+        if (dstPort == 53 && payload.isNotEmpty()) {
+            host = extractDnsQuery(payload)
+            if (host != null) hostByFlow["$dstIp:$dstPort"] = host to System.currentTimeMillis()
+        }
+        if (host == null) host = hostByFlow["$dstIp:$dstPort"]?.first
         PacketStore.add(
             PacketRecord(System.currentTimeMillis(), Direction.KELUAR, "UDP",
-                app.name, app.packageName, srcIp, srcPort, dstIp, dstPort, len, ""),
+                app.name, app.packageName, srcIp, srcPort, dstIp, dstPort, len, "", host = host),
             pkt, true
         )
         var session = udpMap[srcPort]
@@ -587,10 +624,11 @@ class PacketCaptureService : VpnService() {
                     )
                     outQueue.offer(pkt)
                     val app = AppAttribution.resolve(applicationContext, session.localPort)
+                    val host = hostByFlow["${session.remoteIp}:${session.remotePort}"]?.first
                     PacketStore.add(
                         PacketRecord(System.currentTimeMillis(), Direction.MASUK, "UDP",
                             app.name, app.packageName, session.remoteIp, session.remotePort,
-                            TUN_ADDRESS, session.localPort, pkt.size, ""),
+                            TUN_ADDRESS, session.localPort, pkt.size, "", host = host),
                         pkt, true
                     )
                 }

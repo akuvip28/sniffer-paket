@@ -1,6 +1,7 @@
 package com.budi.snifferpaket
 
 import android.content.Context
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -34,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -42,7 +44,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URL
 
 private const val PREFS_NAME = "sniffer_paket"
@@ -300,6 +308,19 @@ fun RequestScreen(modifier: Modifier = Modifier) {
             }
         }
         Spacer(modifier = Modifier.height(16.dp))
+        Text("Pengirim Mentah (TCP / UDP)", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "Kirim byte mentah ke host:port — untuk protokol non-HTTP (DNS, game, dsb). " +
+                "Balasan server tampil sebagai teks + hex.",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        RawSenderSection(title = "TCP Mentah", protocol = "TCP", onSend = ::sendRawTcp)
+        Spacer(modifier = Modifier.height(12.dp))
+        RawSenderSection(title = "UDP Mentah", protocol = "UDP", onSend = ::sendRawUdp)
+        Spacer(modifier = Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Riwayat (maks 20)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             Spacer(modifier = Modifier.weight(1f))
@@ -406,5 +427,243 @@ private fun executeRequest(
         )
     } finally {
         conn?.disconnect()
+    }
+}
+
+// ------------------------------------------------------------------ pengirim mentah (TCP / UDP)
+
+data class RawResult(
+    val responseText: String,
+    val responseHex: String,
+    val elapsedMs: Long,
+    val sizeBytes: Long,
+    val error: String? = null
+)
+
+/** Ubah teks hex ("16 03 01" atau "160301") jadi byte. Null kalau format salah. */
+private fun parseHexInput(input: String): ByteArray? {
+    val clean = input.filter { !it.isWhitespace() }
+    if (clean.isEmpty() || clean.length % 2 != 0) return null
+    if (!clean.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return null
+    return try {
+        ByteArray(clean.length / 2) { i ->
+            ((clean[i * 2].digitToInt(16) shl 4) + clean[i * 2 + 1].digitToInt(16)).toByte()
+        }
+    } catch (e: Exception) {
+        null
+    }
+}
+
+/** Byte jadi teks yang bisa dibaca — byte yang tidak bisa dicetak diganti titik. */
+private fun ByteArray.toDisplayText(maxChars: Int = 8000): String {
+    val s = String(this, Charsets.UTF_8)
+    val clean = s.map { c ->
+        if (c.code in 32..126 || c == '\n' || c == '\r' || c == '\t') c else '.'
+    }.joinToString("")
+    return if (clean.length > maxChars) {
+        clean.take(maxChars) + "\n… (dipotong, respons terlalu besar)"
+    } else {
+        clean
+    }
+}
+
+private fun rawErrorText(e: Exception): String = when (e) {
+    is java.net.SocketTimeoutException -> "Timeout setelah 5 detik — tidak ada balasan dari server."
+    is java.net.UnknownHostException -> "Host tidak ditemukan — periksa nama host / koneksi internet."
+    is java.net.ConnectException -> "Tidak bisa terhubung ke server (${e.message})."
+    is java.net.NoRouteToHostException -> "Tidak ada rute ke host (${e.message})."
+    else -> e.message ?: "Error jaringan tidak dikenal."
+}
+
+/** Kirim byte mentah lewat TCP: sambung, tulis, baca balasan sampai timeout/EOF, tutup. */
+private fun sendRawTcp(host: String, port: Int, bytes: ByteArray): RawResult {
+    val start = System.currentTimeMillis()
+    var socket: Socket? = null
+    return try {
+        socket = Socket()
+        socket.connect(InetSocketAddress(host, port), 5000)
+        socket.soTimeout = 5000
+        socket.getOutputStream().write(bytes)
+        socket.getOutputStream().flush()
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        val input = socket.getInputStream()
+        try {
+            while (out.size() < 65536) {
+                val n = input.read(buf)
+                if (n == -1) break
+                if (n > 0) out.write(buf, 0, n)
+            }
+        } catch (e: java.net.SocketTimeoutException) {
+            // Server tidak mengirim lagi dalam 5 detik — anggap balasan selesai.
+        }
+        val resp = out.toByteArray()
+        RawResult(
+            responseText = resp.toDisplayText(),
+            responseHex = hexDump(resp),
+            elapsedMs = System.currentTimeMillis() - start,
+            sizeBytes = resp.size.toLong()
+        )
+    } catch (e: Exception) {
+        RawResult("", "", System.currentTimeMillis() - start, 0, error = rawErrorText(e))
+    } finally {
+        try { socket?.close() } catch (e: Exception) { /* abaikan */ }
+    }
+}
+
+/** Kirim byte mentah lewat UDP: kirim satu datagram, tunggu satu balasan (timeout 5 detik). */
+private fun sendRawUdp(host: String, port: Int, bytes: ByteArray): RawResult {
+    val start = System.currentTimeMillis()
+    var socket: DatagramSocket? = null
+    return try {
+        socket = DatagramSocket()
+        socket.soTimeout = 5000
+        val addr = InetAddress.getByName(host)
+        socket.send(DatagramPacket(bytes, bytes.size, addr, port))
+        val buf = ByteArray(32767)
+        val dp = DatagramPacket(buf, buf.size)
+        socket.receive(dp)
+        val resp = dp.data.copyOfRange(0, dp.length)
+        RawResult(
+            responseText = resp.toDisplayText(),
+            responseHex = hexDump(resp),
+            elapsedMs = System.currentTimeMillis() - start,
+            sizeBytes = resp.size.toLong()
+        )
+    } catch (e: Exception) {
+        RawResult("", "", System.currentTimeMillis() - start, 0, error = rawErrorText(e))
+    } finally {
+        try { socket?.close() } catch (e: Exception) { /* abaikan */ }
+    }
+}
+
+/** Satu bagian pengirim mentah: host, port, pilihan input Teks/Hex, tombol Kirim, hasil. */
+@Composable
+private fun RawSenderSection(
+    title: String,
+    protocol: String,
+    onSend: (host: String, port: Int, bytes: ByteArray) -> RawResult
+) {
+    val scope = rememberCoroutineScope()
+    var host by remember { mutableStateOf("") }
+    var portText by remember { mutableStateOf("") }
+    var hexMode by remember { mutableStateOf(false) }
+    var input by remember { mutableStateOf("") }
+    var result by remember { mutableStateOf<RawResult?>(null) }
+    var sending by remember { mutableStateOf(false) }
+    var formError by remember { mutableStateOf("") }
+
+    fun doSend() {
+        formError = ""
+        val h = host.trim()
+        if (h.isEmpty()) {
+            formError = "Isi dulu host-nya."
+            return
+        }
+        val port = portText.toIntOrNull()
+        if (port == null || port !in 1..65535) {
+            formError = "Port harus angka 1–65535."
+            return
+        }
+        val bytes = if (hexMode) parseHexInput(input) else input.toByteArray(Charsets.UTF_8)
+        if (hexMode && bytes == null) {
+            formError = "Format hex tidak valid — isi hanya 0-9, a-f dan spasi, jumlah digit genap."
+            return
+        }
+        val data = bytes ?: return
+        sending = true
+        result = null
+        scope.launch {
+            val res = withContext(Dispatchers.IO) { onSend(h, port, data) }
+            sending = false
+            result = res
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = host,
+                onValueChange = { host = it },
+                label = { Text("Host (mis. example.com)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = portText,
+                onValueChange = { portText = it.filter { c -> c.isDigit() }.take(5) },
+                label = { Text("Port (mis. 443)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text("Input", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("Teks", "Hex").forEach { mode ->
+                    AssistChip(
+                        onClick = { hexMode = mode == "Hex" },
+                        label = { Text(mode) },
+                        leadingIcon = if ((mode == "Hex") == hexMode) {
+                            { Text("✓", fontSize = 12.sp) }
+                        } else null
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                label = { Text(if (hexMode) "Data hex (mis. 16 03 01 00 ...)" else "Data teks") },
+                minLines = 3,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (formError.isNotBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(formError, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Button(
+                onClick = { doSend() },
+                enabled = !sending,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (sending) "Mengirim…" else "Kirim $protocol")
+            }
+            result?.let { r ->
+                Spacer(modifier = Modifier.height(10.dp))
+                if (r.error != null) {
+                    Text(
+                        "Error: ${r.error}",
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 13.sp
+                    )
+                } else {
+                    Text(
+                        "Balasan: ${r.elapsedMs} ms  •  ${formatBytes(r.sizeBytes)}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (r.responseText.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text("Balasan (teks):", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(r.responseText, fontSize = 12.sp)
+                    }
+                    if (r.responseHex.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text("Balasan (hex):", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            Text(
+                                r.responseHex,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

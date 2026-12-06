@@ -21,7 +21,8 @@ data class PacketRecord(
     val dstPort: Int,
     val size: Int,
     val info: String, // mis. "SYN", "PSH+ACK", "Echo request"
-    val id: Long = 0L // nomor urut, diisi PacketStore.add — kunci byte mentah paket
+    val id: Long = 0L, // nomor urut, diisi PacketStore.add — kunci byte mentah paket
+    val host: String? = null // nama host dari SNI / query DNS, kalau ada
 )
 
 data class RawPacket(val timeMicros: Long, val bytes: ByteArray)

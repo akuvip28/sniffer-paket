@@ -3,6 +3,8 @@ package com.budi.snifferpaket
 import android.content.Intent
 import android.net.VpnService
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.ActivityResultLauncher
@@ -20,6 +22,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -47,12 +51,20 @@ class MainActivity : ComponentActivity() {
             ActivityResultContracts.StartActivityForResult()
         ) { result ->
             if (result.resultCode == RESULT_OK) {
-                startCaptureService()
+                startCaptureService(selectedApp?.packageName)
             }
         }
         setContent {
             SnifferPaketTheme {
                 val tabs = listOf(Tab.Tangkap, Tab.Statistik, Tab.KirimRequest)
+                val isCapturing by PacketStore.isCapturing.collectAsState()
+                // Ganti pilihan aplikasi saat VPN jalan = restart VPN supaya
+                // addAllowedApplication baru berlaku. Daftar + statistik tidak dihapus.
+                LaunchedEffect(selectedApp) {
+                    if (isCapturing) {
+                        restartCaptureService(selectedApp?.packageName)
+                    }
+                }
                 Scaffold(
                     topBar = { SnifferTopBar() },
                     bottomBar = {
@@ -100,15 +112,29 @@ class MainActivity : ComponentActivity() {
             // Android menampilkan dialog sistem "izinkan aplikasi ini menyiapkan VPN?"
             vpnPermissionLauncher.launch(intent)
         } else {
-            startCaptureService()
+            startCaptureService(selectedApp?.packageName)
         }
     }
 
-    private fun startCaptureService() {
+    private fun startCaptureService(allowedPackage: String? = null) {
         val intent = Intent(this, PacketCaptureService::class.java).apply {
             action = PacketCaptureService.ACTION_START
+            allowedPackage?.let { putExtra(PacketCaptureService.EXTRA_ALLOWED_APP, it) }
         }
         startForegroundService(intent)
+    }
+
+    // Restart VPN saat pilihan aplikasi berubah. Stop dulu, lalu start lagi
+    // setelah jeda singkat supaya TUN lama sempat dilepas.
+    private val restartHandler = Handler(Looper.getMainLooper())
+    private var restartRunnable: Runnable? = null
+
+    private fun restartCaptureService(allowedPackage: String?) {
+        stopCaptureService()
+        restartRunnable?.let { restartHandler.removeCallbacks(it) }
+        val runnable = Runnable { startCaptureService(allowedPackage) }
+        restartRunnable = runnable
+        restartHandler.postDelayed(runnable, 500)
     }
 
     private fun stopCaptureService() {

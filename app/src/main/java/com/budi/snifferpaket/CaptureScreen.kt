@@ -104,6 +104,14 @@ fun CaptureScreen(
                         "${selectedApp.name} — Paket: ${s.packets}  •  Kirim: ${formatBytes(s.bytesOut)}  •  Terima: ${formatBytes(s.bytesIn)}"
                     }
                 )
+                if (selectedApp != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "VPN hanya untuk ${selectedApp.name} — aplikasi lain tidak masuk VPN.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 if (!isCapturing) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
@@ -183,6 +191,13 @@ fun CaptureScreen(
                                 text = "${p.srcIp}:${p.srcPort}  →  ${p.dstIp}:${p.dstPort}",
                                 fontSize = 12.sp
                             )
+                            if (!p.host.isNullOrBlank()) {
+                                Text(
+                                    text = p.host,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                             if (p.info.isNotBlank()) {
                                 Text(
                                     text = p.info,
@@ -240,6 +255,7 @@ private fun PacketDetailDialog(
         "(${formatBytes(packet.size.toLong())})"
     val info = packet.info.ifBlank { "-" }
     val protokol = packet.protocol.ifBlank { "-" }
+    val host = packet.host?.ifBlank { null }
 
     // Byte mentah paket (ditautkan lewat id record) + hasil parse-nya.
     val raw = remember(packet.id) { PacketStore.rawBytes(packet.id) }
@@ -255,6 +271,7 @@ private fun PacketDetailDialog(
         appendLine("Arah: $arah")
         appendLine("Protokol: $protokol")
         appendLine("Aplikasi: $aplikasi")
+        if (host != null) appendLine("Host: $host")
         appendLine("Sumber: $sumber")
         appendLine("Tujuan: $tujuan")
         appendLine("Ukuran: $ukuran")
@@ -288,6 +305,9 @@ private fun PacketDetailDialog(
                 DetailRow("Arah", arah)
                 DetailRow("Protokol", protokol)
                 DetailRow("Aplikasi", aplikasi)
+                if (host != null) {
+                    DetailRow("Host", host)
+                }
                 DetailRow("Sumber", sumber)
                 DetailRow("Tujuan", tujuan)
                 DetailRow("Ukuran", ukuran)
