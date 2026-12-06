@@ -1,5 +1,9 @@
 package com.budi.snifferpaket
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,11 +15,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -24,6 +31,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -32,9 +40,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun CaptureScreen(
@@ -52,6 +64,7 @@ fun CaptureScreen(
     val pkgStats by PacketStore.perPackageStats.collectAsState()
     var protoFilter by remember { mutableStateOf("Semua") }
     var showPicker by remember { mutableStateOf(false) }
+    var selectedPacket by remember { mutableStateOf<PacketRecord?>(null) }
 
     val filtered = packets.filter { p ->
         (protoFilter == "Semua" || p.protocol == protoFilter) &&
@@ -140,7 +153,11 @@ fun CaptureScreen(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             itemsIndexed(filtered) { index, p ->
-                Card(modifier = Modifier.fillMaxWidth()) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { selectedPacket = p }
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -188,5 +205,104 @@ fun CaptureScreen(
                 onDismiss = { showPicker = false }
             )
         }
+        selectedPacket?.let { p ->
+            PacketDetailDialog(
+                packet = p,
+                onDismiss = { selectedPacket = null }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PacketDetailDialog(
+    packet: PacketRecord,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+    val waktu = remember(packet.timeMillis) {
+        SimpleDateFormat("dd/MM/yyyy HH:mm:ss.SSS", Locale.getDefault())
+            .format(Date(packet.timeMillis))
+    }
+    val arah = if (packet.direction == Direction.KELUAR) "KELUAR \u2191" else "MASUK \u2193"
+    val namaAplikasi = packet.appName.ifBlank { "-" }
+    val aplikasi = if (packet.packageName.isNullOrBlank()) {
+        namaAplikasi
+    } else {
+        "$namaAplikasi (${packet.packageName})"
+    }
+    val sumber = "${packet.srcIp.ifBlank { "-" }}:${packet.srcPort}"
+    val tujuan = "${packet.dstIp.ifBlank { "-" }}:${packet.dstPort}"
+    val ukuran = "${"%,d".format(Locale.getDefault(), packet.size)} byte " +
+        "(${formatBytes(packet.size.toLong())})"
+    val info = packet.info.ifBlank { "-" }
+    val protokol = packet.protocol.ifBlank { "-" }
+
+    val detailText = buildString {
+        appendLine("Waktu: $waktu")
+        appendLine("Arah: $arah")
+        appendLine("Protokol: $protokol")
+        appendLine("Aplikasi: $aplikasi")
+        appendLine("Sumber: $sumber")
+        appendLine("Tujuan: $tujuan")
+        appendLine("Ukuran: $ukuran")
+        append("Info: $info")
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Detail Paket") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DetailRow("Waktu", waktu)
+                DetailRow("Arah", arah)
+                DetailRow("Protokol", protokol)
+                DetailRow("Aplikasi", aplikasi)
+                DetailRow("Sumber", sumber)
+                DetailRow("Tujuan", tujuan)
+                DetailRow("Ukuran", ukuran)
+                DetailRow("Info", info)
+                if (copied) {
+                    Text(
+                        text = "Detail disalin",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val clipboard =
+                    context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(
+                    ClipData.newPlainText("Detail paket", detailText)
+                )
+                copied = true
+            }) {
+                Text("Salin detail")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Tutup")
+            }
+        }
+    )
+}
+
+@Composable
+private fun DetailRow(label: String, value: String) {
+    Column {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+        )
+        Text(text = value, fontSize = 13.sp)
     }
 }
